@@ -53,9 +53,14 @@ private:
                    uint16_t& outStatus, uint8_t* outPayload, size_t cap,
                    size_t& outLen, uint32_t timeoutMs = 2500);
 
-  // Fire-and-forget variant (still chunked) for the hot sequencer path; logs
-  // the returned status in DEBUG but does not block the cadence on it.
+  // Confirmed send: waits for the reply and checks STATUS_SUCCESS. Used for
+  // slot prep / mode / handshake where we want to know it landed.
   bool sendAndLog(uint16_t cmd, const uint8_t* data, uint16_t len);
+
+  // Fire-and-forget write for the hot per-ID path: no blocking reply wait, so
+  // the loop cadence is set by dwell + the BLE connection interval, not by a
+  // per-command round-trip. Still one ID per dwell — this only removes latency.
+  bool sendFast(uint16_t cmd, const uint8_t* data, uint16_t len);
 
   bool setId_EM410X(uint32_t id);
   bool setId_HID(const CycleOption& opt, uint32_t cardNumber);

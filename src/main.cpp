@@ -75,6 +75,12 @@ static bool     hadSession = false;
 static uint8_t  savedMode, savedIndex;
 static uint32_t savedId;
 
+// Effective transmit interval for the active row (per-row override, else global).
+static uint32_t activeDwell() {
+  uint16_t d = CYCLE[seqIndex].dwellMs;
+  return d ? (uint32_t)d : (uint32_t)DWELL_MS_DEFAULT;
+}
+
 static uint8_t nextConfirmedFrom(uint8_t start) {
   for (uint8_t i = 0; i < CYCLE_COUNT; i++) {
     uint8_t idx = (start + i) % CYCLE_COUNT;
@@ -255,7 +261,7 @@ void loop() {
     }
   }
 
-  if (phase == PH_RUNNING && running && millis() - lastStepMs >= (uint32_t)DWELL_MS_DEFAULT) {
+  if (phase == PH_RUNNING && running && millis() - lastStepMs >= activeDwell()) {
     lastStepMs = millis();
     stepSequence();
   }

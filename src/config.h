@@ -51,16 +51,25 @@
 #define CU_PIN_TO_MAC         ""            // "AA:BB:.." to pin one device; "" = nearest
 #define CU_BLE_PASSKEY        123456        // used only if the CU has BLE pairing enabled
 
+// Requested BLE connection interval (units of 1.25 ms). nRF peripherals often
+// negotiate a SLOW interval to save power, which makes every command a slow
+// round-trip and is the usual reason transmits look like 1-2 s. Requesting a
+// tight interval after connect cuts per-transmit latency sharply.
+#define BLE_CONN_MIN_1250US   12          // 15 ms
+#define BLE_CONN_MAX_1250US   24          // 30 ms
+
 // CLI "slot 8" == protocol slot index 7. This rig writes to CLI slot 8.
 #define CU_SLOT_CLI           8
 #define CU_SLOT_PROTO         (CU_SLOT_CLI - 1)   // -> 7, value sent on the wire
 
 // Dwell: the gap between transmits — how long each emulated ID is held (and
-// presented to the reader) before advancing to the next. This is the ONE timing
-// knob; change it here. It must stay ABOVE your reader's read-cycle time, or the
-// reader won't finish a read before the ID changes. Measure that floor on the
-// bench; 500 ms is a reasonable starting point for most 125 kHz/13.56 MHz readers.
-#define DWELL_MS_DEFAULT      500     // milliseconds between ID transmits
+// presented to the reader) before advancing. This is the global default; any
+// CYCLE row may override it with its own dwellMs (0 = inherit this). It must
+// stay ABOVE your reader's read-cycle time, or the reader won't finish a read
+// before the ID changes. MEASURE that floor on your own bench — the DEBUG log
+// prints the CU's swap time per command. No reader-timing presets are shipped
+// here; set these from your own measurements. 500 ms is a safe starting point.
+#define DWELL_MS_DEFAULT      500     // default ms between ID transmits
 
 // -----------------------------------------------------------------------------
 //  THE CYCLE LIST  —  the heart of the tool
@@ -98,6 +107,7 @@ struct CycleOption {
   uint8_t     sak;         // MIFARE: SAK  (e.g. 0x08);  else 0
   uint32_t    idStart;     // sweep start (card number / ID), inclusive
   uint32_t    idEnd;       // sweep end, inclusive
+  uint16_t    dwellMs;     // per-row transmit interval; 0 = use DWELL_MS_DEFAULT
   bool        confirmed;   // true once cuTagType is verified for your firmware
 };
 
@@ -109,13 +119,16 @@ struct CycleOption {
 #define CU_TAG_HID_PROX     200    // TAG_TYPE_HID_PROX
 #define CU_TAG_MF1_1K       1001   // TAG_TYPE_MIFARE_1024
 
-// Legend:  tech      fmt            cuTagType        freq      enc         hidFmt fc  uidLen atqa    sak   start  end      confirmed
+// Legend:  tech      fmt            cuTagType        freq      enc         hidFmt fc  uidLen atqa    sak   start  end      dwell confirmed
+// dwell = per-row transmit interval in ms; 0 means "use DWELL_MS_DEFAULT". Give a
+// row its own value only if that card type needs a different pace on your bench,
+// set from the CU swap time + reader read-cycle you MEASURE (not from datasheets).
 static const CycleOption CYCLE[] = {
-  { "EM410x", "40-bit",      CU_TAG_EM410X,   FREQ_LF,  ENC_EM410X,  0,   0,  0,     0,      0,    1,     1024,    true },
-  { "HID",    "26b H10301",  CU_TAG_HID_PROX, FREQ_LF,  ENC_HID,     26,  0,  0,     0,      0,    1,     65535,   true },
-  { "HID",    "35b Corp1K",  CU_TAG_HID_PROX, FREQ_LF,  ENC_HID,     35,  0,  0,     0,      0,    1,     1048575, true },
-  { "MIFARE", "1K 4B UID",   CU_TAG_MF1_1K,   FREQ_HF,  ENC_MIFARE,  0,   0,  4,     0x0004, 0x08, 1,     1024,    true },
-  { "MIFARE", "1K 7B UID",   CU_TAG_MF1_1K,   FREQ_HF,  ENC_MIFARE,  0,   0,  7,     0x0044, 0x08, 1,     1024,    true },
+  { "EM410x", "40-bit",      CU_TAG_EM410X,   FREQ_LF,  ENC_EM410X,  0,   0,  0,     0,      0,    1,     1024,    0,    true },
+  { "HID",    "26b H10301",  CU_TAG_HID_PROX, FREQ_LF,  ENC_HID,     26,  0,  0,     0,      0,    1,     65535,   0,    true },
+  { "HID",    "35b Corp1K",  CU_TAG_HID_PROX, FREQ_LF,  ENC_HID,     35,  0,  0,     0,      0,    1,     1048575, 0,    true },
+  { "MIFARE", "1K 4B UID",   CU_TAG_MF1_1K,   FREQ_HF,  ENC_MIFARE,  0,   0,  4,     0x0004, 0x08, 1,     1024,    0,    true },
+  { "MIFARE", "1K 7B UID",   CU_TAG_MF1_1K,   FREQ_HF,  ENC_MIFARE,  0,   0,  7,     0x0044, 0x08, 1,     1024,    0,    true },
 };
 static const uint8_t CYCLE_COUNT = sizeof(CYCLE) / sizeof(CYCLE[0]);
 

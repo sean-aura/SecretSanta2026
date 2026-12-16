@@ -1,165 +1,178 @@
 # RFID Reader / Monitoring Test Rig
 
-An **ESP32-C3** bench instrument that drives a **Chameleon Ultra** over BLE to
-present a *configurable sequence* of emulated card IDs at a reader you own, so
-you can observe and log how your **reader / access controller / SIEM** responds —
-does it read, rate-limit, lock out, and does your monitoring raise an alert, and
-how fast?
+A portable bench instrument for exercising physical-access card readers and the
+monitoring behind them. An **ESP32-C3** connects over Bluetooth LE to a
+**Chameleon Ultra** and drives it to present a configurable sequence of emulated
+card IDs at a reader, while logging every presented ID over serial. Lining that
+log up against the reader, access controller, or SIEM shows how the system
+responds — whether it reads, rate-limits, locks out, and whether (and how fast)
+monitoring raises an alert.
 
-> ### Scope & authorised use
+> ### Scope and authorised use
 > This is a lab instrument for testing equipment **you own or are explicitly
-> authorised to test**. Its purpose is to characterise how security hardware and
-> monitoring behave — not to discover unknown valid credentials in the field. On
-> a bench you already know your enrolled IDs; the value is in the *system's
-> response*, which the rig timestamps and logs. Use it accordingly.
+> authorised to test**. Its purpose is to characterise how access-control
+> hardware and monitoring behave — not to discover unknown live credentials. On
+> a bench the enrolled IDs are known; the value is in the system's *response*,
+> which the rig timestamps and logs.
 
 ---
 
 ## What it does
 
-- Connects to the **nearest** advertising Chameleon Ultra (or a MAC you pin).
-- **Confirms the link two ways** (see below) before it starts.
-- Programs **CLI slot 8** and sequences IDs across a configurable range.
-- Presents card types from a flat, extensible **cycle list** — each row is one
-  (technology, format/variant) pair. Defaults to **ALL** mode: walk every
-  *confirmed* row in turn, then repeat. A button cycles to single rows.
-- Logs every presented ID over serial (`115200`) as `millis,tech,fmt,id` — that
-  log, lined up against your reader/controller/SIEM, is your test evidence.
+- Connects to the nearest advertising Chameleon Ultra (or a pinned MAC) over BLE.
+- Programs **CLI slot 8** and emulates a card from a configurable **cycle list**.
+- Steps through a range of card IDs at a configurable interval, logging each as
+  `millis,tech,fmt,id` over serial at 115200 baud.
+- Cycles card technologies/formats on a button press; an **ALL** mode walks every
+  configured type in turn.
+- Shows state on the onboard display and RGB LED, and (in DEBUG) prints the
+  Chameleon's command round-trips for timing and verification.
 
-### Screen states (text-driven)
+## How it works
 
-The 0.42" OLED is **monochrome**, so the screen *text* carries the state (the
-WS2812B RGB LED mirrors it as a bonus). The flow is button-advanced:
+```
+  ESP32-C3                         Chameleon Ultra                 Reader
+  --------                         ---------------                 ------
+  cycle list ──BLE(NimBLE)──▶ slot 8: tag type + ID  ──RF──▶ reads emulated card
+  (config.h)   set/load cmds       (emulates autonomously)        │
+  serial log ◀── round-trips ──    responds to reader field       ▼
+                                                           controller / SIEM
+```
 
-| Screen | Meaning | Button press does |
+The ESP32 is a BLE **central**; the Chameleon is the peripheral. Communication
+uses the Chameleon's Nordic-UART-style service and its LRC-checksummed command
+protocol (frames written in 20-byte chunks; replies reassembled across
+notifications). The ESP32 never triggers a transmit directly — once a slot is
+enabled and an ID is loaded, the Chameleon emulates it autonomously and answers
+any reader in its field. The firmware's job is only to **arm the slot** and
+**load each ID** in sequence; the reader and the Chameleon handle the RF exchange
+between themselves.
+
+The card list is a flat table in `config.h`. Each row is one
+`(technology, format/variant)` pair carrying its own Chameleon tag-type value,
+frequency, ID encoding, and sweep range, so adding a card type is adding a row.
+
+## Supported card types
+
+| Row | Freq | Tag type | Sweeps |
+|---|---|---|---|
+| EM410x 40-bit | LF 125 kHz | 100 | 5-byte ID |
+| HID Prox 26-bit (H10301) | LF 125 kHz | 200 | 16-bit card number |
+| HID Prox 35-bit (Corporate 1000) | LF 125 kHz | 200 | 20-bit card number |
+| MIFARE Classic 1K, 4-byte UID | HF 13.56 MHz | 1001 | 4-byte UID |
+| MIFARE Classic 1K, 7-byte UID | HF 13.56 MHz | 1001 | 7-byte UID |
+
+Tag-type values and command/payload layouts match ChameleonUltra firmware v2.3.
+HID Prox is a single tag type (200); the 26/35/37-bit format is carried in the
+emulation payload, so each format is a separate row sharing that tag type. For
+physical-layer reference see [`docs/CARD_TYPES.md`](docs/CARD_TYPES.md); for how
+tag-type values are verified on a device see
+[`docs/DISCOVERING_TAG_TYPES.md`](docs/DISCOVERING_TAG_TYPES.md).
+
+## Hardware
+
+- **ESP32-C3 "0.42 OLED" board** (01space / ABRobot and clones): ESP32-C3-FH4,
+  BLE 5.0, with an onboard **72×40 SSD1306 OLED** (monochrome, I²C), a
+  **WS2812B RGB LED**, and a **BOOT button**.
+- **Chameleon Ultra** on current RfidResearchGroup firmware.
+- A USB cable, and the reader/controller under test.
+
+No wiring between the boards — they communicate over BLE. Full pinout and the
+colour-display alternative are in [`docs/HARDWARE.md`](docs/HARDWARE.md).
+
+## Controls and screen
+
+The OLED is monochrome, so the screen text carries the state (the RGB LED mirrors
+it). The button advances through states:
+
+| Screen | Meaning | Button press |
 |---|---|---|
 | `Pair` | not connected | attempt pairing |
 | `Pairing` | attempt in progress | — |
 | `Ready` + version | paired, idle | start **ALL** mode |
 | `ALL` + row | cycling every confirmed row | next: ALL → row0 → row1 → … → ALL |
-| `<tech>` / `<fmt>` | single row running | next row |
-| `Pair fail` | dropped or attempt failed | re-pair, then **resume** where it dropped |
-| row + `UNCONFIRMED` | single row, tag type not verified | next row (not emulated) |
+| `<tech>` / `<fmt>` | one row running | next row |
+| `Pair fail` | dropped or failed | re-pair, then resume where it dropped |
 
-At boot it attempts to pair once (hands-free); on failure it rests on `Pair` and
-a button press retries. A dropped link saves the current row + ID, shows
-`Pair fail`, and a button press reconnects and **resumes from that exact point**.
+At boot it attempts to pair once. A dropped link saves the current row and ID,
+shows `Pair fail`, and a button press reconnects and resumes from that point.
 
-### Connection confirmation
+## Configuration (`src/config.h`)
 
-"Connected" means more than a BLE link — it means the CU is actually answering:
+- **`CYCLE[]`** — the card list. Edit a row's `idStart`/`idEnd` to scope the
+  sweep; set `confirmed = false` on any row whose tag-type value you have not
+  verified for your firmware (unconfirmed rows are shown but not emulated).
+- **`DWELL_MS_DEFAULT`** — the interval between transmits; any row may override
+  it with its own `dwellMs`. See *Tuning* below.
+- **`DEBUG`** — `1` prints verbose serial, an on-connect diagnostics dump
+  (active slot, per-slot tag types, enabled flags), and per-command timing.
+- **`PIN_*`** — board pins; adjust if your board revision differs.
+- **`BLE_CONN_MIN/MAX_1250US`** — requested BLE connection interval.
 
-1. **Software round-trip** — the rig queries the CU's firmware version and waits
-   for a valid reply before going green; the version is shown on the OLED.
-2. **Visible handshake on the CU** — the rig cycles the Chameleon's active slot
-   so its **own onboard LED row visibly sweeps**, then settles on slot 8. You see
-   the Chameleon physically react to the pairing.
+## Build and deploy
 
----
-
-## Supported card types
-
-The cycle list lives in `src/config.h`; physical-layer reference in
-[`docs/CARD_TYPES.md`](docs/CARD_TYPES.md); how the tag-type values were obtained
-in [`docs/DISCOVERING_TAG_TYPES.md`](docs/DISCOVERING_TAG_TYPES.md).
-
-Pre-populated rows (tag-type values **confirmed for firmware v2.3**):
-
-| Row | Freq | CU tag_type | Sweeps | Notes |
-|---|---|---|---|---|
-| EM410x 40-bit | LF | 100 | 5-byte ID | unauthenticated |
-| HID 26b H10301 | LF | 200 | 16-bit card no. | 8-bit facility, fixed |
-| HID 35b Corp1K | LF | 200 | 20-bit card no. | same tag type, format=35 |
-| MIFARE 1K 4B UID | HF | 1001 | 4-byte UID | ATQA 0x0004 / SAK 0x08 |
-| MIFARE 1K 7B UID | HF | 1001 | 7-byte UID | ATQA 0x0044 / SAK 0x08 |
-
-HID Prox is a **single** tag type (200); the 26/35/37-bit format is carried in
-the emu-ID payload, so adding a format = adding a row, not a new type. Add any
-new card type the same way — one row. On different firmware, re-verify the
-tag_type values (see the discovery doc) and set `confirmed=false` until you do.
-
----
-
-## Hardware
-
-- **ESP32-C3 "0.42 OLED"** board (01space / ABRobot and clones): SSD1306-class
-  72×40 OLED (I²C), onboard WS2812B RGB LED, onboard BOOT button.
-- **Chameleon Ultra** on current RfidResearchGroup firmware.
-- No wiring between them — they talk over BLE. Full pinout and the colour-TFT
-  alternative are in [`docs/HARDWARE.md`](docs/HARDWARE.md).
-
----
-
-## Build & flash
-
-**PlatformIO (recommended):**
+### PlatformIO (recommended)
 ```bash
 pio run -t upload       # build + flash
-pio device monitor      # serial log @ 115200
+pio device monitor      # serial log at 115200
 ```
+Dependencies (U8g2, Adafruit NeoPixel, NimBLE-Arduino 2.x) are pinned in
+`platformio.ini` and fetched automatically.
 
-**Arduino IDE:** fully supported — see
-[`docs/MIGRATION_ARDUINO_TO_PLATFORMIO.md`](docs/MIGRATION_ARDUINO_TO_PLATFORMIO.md)
-for the exact board settings and library list, and for moving either direction.
+### Arduino IDE
+Install the ESP32 core and the three libraries, select **ESP32C3 Dev Module**
+with **USB CDC On Boot: Enabled**, and upload. Full board settings and the file
+layout for the IDE are in
+[`docs/MIGRATION_ARDUINO_TO_PLATFORMIO.md`](docs/MIGRATION_ARDUINO_TO_PLATFORMIO.md).
 
-Libraries (pinned in `platformio.ini`): U8g2, Adafruit NeoPixel, NimBLE-Arduino.
+### First-run checklist
+1. Flash with `DEBUG 1` (the default).
+2. Power on near the Chameleon; it pairs and shows `Ready`.
+3. Press the button to start **ALL** mode; watch the serial log.
+4. Hold the board at the reader under test and correlate the log with the
+   reader/controller/SIEM.
 
----
+## Tuning the transmit interval
 
-## Status: confirmed vs. to-tune
+Each ID is presented for one dwell period, so dwell should sit just above the
+reader's read-cycle time. Measure, don't guess:
 
-Thanks to the v2.3 firmware source, the hard values are **confirmed**, not guessed:
+- With DEBUG on, each command logs its round-trip (`[CU] cmd=… sent in …ms`);
+  that is the Chameleon's own floor on your link.
+- The gap between accepted reads in your reader/controller log is that reader's
+  read cycle.
+- Set `DWELL_MS_DEFAULT` (or a per-row `dwellMs`) to roughly
+  `max(reader_cycle, cu_floor)` plus a margin.
 
-- **BLE UUIDs** — standard Nordic UART; confirmed working against a real CU.
-- **Tag-type values** (`config.h`) — from `tag_specific_type_t`, firmware v2.3.
-- **Command codes + payload layouts** — from the firmware handlers (EM410x `5000`,
-  HID `5002` / 13-byte, HF14A anti-coll `4001`, slot/info commands).
-- **Success status** — emu-set + slot commands reply `STATUS_SUCCESS` (`0x68`);
-  the rig checks for it. (A common mistake, including in the scratch sketch this
-  grew from, is expecting `0x40` back from the EM410x set — that's a *reader* status.)
-
-Still genuinely yours to set/tune on the bench:
-
-1. **Dwell time** (`config.h DWELL_MS_DEFAULT`) — measure your reader's minimum
-   reliable read window and set above it. Not a bug; a measurement.
-2. **WS2812 LED data pin** (`config.h PIN_WS2812`) — GPIO2 vs GPIO8 on some board
-   revisions. If the status LED never lights, that's the one to change.
-3. **If you flash different firmware** — re-verify tag-type values with DEBUG
-   mode (`dumpDiagnostics` prints them) and flip `confirmed` back on per row.
-
----
-
-## Prior art / credits
-
-Useful references, especially for the values above:
-
-- **`rennancockles/esp-chameleonultra`** — Arduino/ESP32 library for the Chameleon
-  Ultra (NimBLE). Closest prior art; good source for confirmed UUIDs/framing.
-- **`taichunmin/chameleon-ultra.js`** — reference client (WebBLE/WebSerial) with
-  the authoritative `TagType` / `FreqType` enums and command methods.
-- **`RfidResearchGroup/ChameleonUltra`** — official firmware, CLI, and the
-  [protocol spec](https://rfidresearchgroup.github.io/ChameleonUltra/protocol.html).
-- **`mischif/chameleon-rf`** — Python client for Chameleon Lite/Ultra.
-- **`h2zero/NimBLE-Arduino`** — the BLE stack (see its `NimBLE_Client` example).
-- **`peff74/esp32-c3_oled`** — Arduino examples for this exact OLED board.
-
-The tag-type values, command codes and payload layouts in this project were
-confirmed directly against the **ChameleonUltra firmware v2.3 source**
-(`tag_base_type.h`, `data_cmd.h`, `app_cmd.c`, `app_status.h`).
-
----
+If transmits look far slower than dwell, it is usually the BLE connection
+interval; the firmware requests a tight interval on connect, and the per-ID load
+is non-blocking, so cadence tracks dwell.
 
 ## Repository layout
 ```
 ├── platformio.ini
 ├── README.md
+├── LICENSE
 ├── src/
-│   ├── config.h              # DEBUG flag, pins, the cycle list, tag-type values
-│   ├── chameleon_ultra.h/.cpp# BLE central + framing + confirmation + discovery
-│   └── main.cpp              # state machine, OLED, RGB LED, button, sequencer
+│   ├── config.h               # cycle list, pins, dwell, DEBUG, BLE interval
+│   ├── chameleon_ultra.h/.cpp # BLE central, command framing, diagnostics
+│   └── main.cpp               # state machine, display, LED, button, sequencer
 └── docs/
-    ├── CARD_TYPES.md         # per-type physical-layer reference
-    ├── DISCOVERING_TAG_TYPES.md  # reading tag_type values off your own CU
-    ├── HARDWARE.md           # BOM, pinout, display rationale, TFT alternative
+    ├── CARD_TYPES.md
+    ├── DISCOVERING_TAG_TYPES.md
+    ├── HARDWARE.md
     └── MIGRATION_ARDUINO_TO_PLATFORMIO.md
 ```
+
+## References
+
+- [RfidResearchGroup/ChameleonUltra](https://github.com/RfidResearchGroup/ChameleonUltra)
+  — firmware, CLI, and [protocol spec](https://rfidresearchgroup.github.io/ChameleonUltra/protocol.html).
+- [taichunmin/chameleon-ultra.js](https://github.com/taichunmin/chameleon-ultra.js)
+  — reference client with the tag-type and frequency enums.
+- [h2zero/NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) — the BLE stack.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). Published for authorised security testing of
+equipment you own or have permission to test.

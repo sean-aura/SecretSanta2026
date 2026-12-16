@@ -180,11 +180,15 @@ bool ChameleonUltra::sendCommand(uint16_t cmd, const uint8_t* data, uint16_t len
 
 bool ChameleonUltra::sendAndLog(uint16_t cmd, const uint8_t* data, uint16_t len) {
   uint16_t status = 0xFFFF; uint8_t buf[32]; size_t n;
+#if DEBUG
+  uint32_t t0 = millis();
+#endif
   bool got = sendCommand(cmd, data, len, status, buf, sizeof(buf), n, 800);
 #if DEBUG
-  if (!got) Serial.printf("[CU] cmd=%u: no reply\n", cmd);
-  else if (status != STATUS_SUCCESS)
-    Serial.printf("[CU] cmd=%u: status 0x%04X (expected 0x0068 SUCCESS)\n", cmd, status);
+  uint32_t dt = millis() - t0;   // round-trip = the CU's real swap-time floor
+  if (!got)                       Serial.printf("[CU] cmd=%u: no reply (%lums)\n", cmd, (unsigned long)dt);
+  else if (status != STATUS_SUCCESS) Serial.printf("[CU] cmd=%u: status 0x%04X in %lums (expected 0x0068)\n", cmd, status, (unsigned long)dt);
+  else                            Serial.printf("[CU] cmd=%u: ok in %lums  <- CU swap time\n", cmd, (unsigned long)dt);
 #endif
   return got && status == STATUS_SUCCESS;
 }
@@ -241,8 +245,30 @@ bool ChameleonUltra::connectNearest(uint32_t scanSeconds) {
     }
   }
 
+  // Ask for a tight connection interval — the CU often defaults to a slow one,
+  // which is the usual cause of multi-hundred-ms / multi-second transmits.
+  s_client->updateConnParams(BLE_CONN_MIN_1250US, BLE_CONN_MAX_1250US, 0, 400);
+
   uint8_t emu = 0x00;                               // ensure emulator mode
   sendAndLog(CMD_CHANGE_DEVICE_MODE, &emu, 1);
+  return true;
+}
+
+// Fire-and-forget write for the hot per-ID path (see header). No reply wait.
+bool ChameleonUltra::sendFast(uint16_t cmd, const uint8_t* data, uint16_t len) {
+  if (!s_rx) return false;
+  uint8_t frame[MAX_FRAME]; size_t fl = 0;
+  if (!buildFrame(cmd, data, len, frame, fl)) return false;
+#if DEBUG
+  uint32_t t0 = millis();
+#endif
+  for (size_t off = 0; off < fl; off += 20) {
+    size_t chunk = min((size_t)20, fl - off);
+    if (!s_rx->writeValue(frame + off, chunk, !s_writeNoResp)) return false;
+  }
+#if DEBUG
+  Serial.printf("[CU] cmd=%u sent in %lums\n", cmd, (unsigned long)(millis() - t0));
+#endif
   return true;
 }
 
@@ -344,7 +370,7 @@ bool ChameleonUltra::setId_EM410X(uint32_t id) {
   uint8_t d[5] = { 0x00,
                    (uint8_t)(id >> 24), (uint8_t)(id >> 16),
                    (uint8_t)(id >> 8),  (uint8_t)(id) };
-  return sendAndLog(CMD_EM410X_SET_EMU_ID, d, 5);
+  return sendFast(CMD_EM410X_SET_EMU_ID, d, 5);
 }
 
 // HID Prox: 13-byte payload — layout CONFIRMED from firmware hidprox.c:
@@ -364,7 +390,7 @@ bool ChameleonUltra::setId_HID(const CycleOption& opt, uint32_t cardNumber) {
     0x00,                                            // issue level
     0x00, 0x00                                       // OEM
   };
-  return sendAndLog(CMD_LF_HID_SET_EMU_ID, d, sizeof(d));
+  return sendFast(CMD_LF_HID_SET_EMU_ID, d, sizeof(d));
 }
 
 // MIFARE: set UID via anti-collision data — layout CONFIRMED from firmware:
@@ -379,5 +405,5 @@ bool ChameleonUltra::setId_Mifare(const CycleOption& opt, uint32_t uid) {
   d[n++] = (uint8_t)(opt.atqa >> 8); d[n++] = (uint8_t)(opt.atqa & 0xFF);
   d[n++] = opt.sak;
   d[n++] = 0x00;                                     // atslen = 0 (no ATS)
-  return sendAndLog(CMD_HF14A_SET_ANTI_COLL, d, n);
+  return sendFast(CMD_HF14A_SET_ANTI_COLL, d, n);
 }
