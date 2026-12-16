@@ -144,9 +144,12 @@ reader's read-cycle time. Measure, don't guess:
 - Set `DWELL_MS_DEFAULT` (or a per-row `dwellMs`) to roughly
   `max(reader_cycle, cu_floor)` plus a margin.
 
-If transmits look far slower than dwell, it is usually the BLE connection
-interval; the firmware requests a tight interval on connect, and the per-ID load
-is non-blocking, so cadence tracks dwell.
+Each per-ID load is a confirmed round-trip to the Chameleon (fire-and-forget
+writes proved unreliable — the slot would not always update, so the reader read
+nothing). If transmits are slower than you want, the fix is the BLE connection
+interval, not skipping the confirmation: set `BLE_REQUEST_FAST_INTERVAL 1` in
+`config.h` to ask the Chameleon for a tight interval, which shrinks every
+round-trip while keeping the delivery guarantee.
 
 ## Repository layout
 ```

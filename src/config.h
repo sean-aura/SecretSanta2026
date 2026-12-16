@@ -58,6 +58,12 @@
 #define BLE_CONN_MIN_1250US   12          // 15 ms
 #define BLE_CONN_MAX_1250US   24          // 30 ms
 
+// Set to 1 to actually request that interval after connecting. Left at 0 while
+// bringing the rig up: if the board ever boot-loops or serial goes silent right
+// after pairing, this call is the first thing to rule out. sendFast already
+// removes the old per-ID blocking wait, so transmits are quick without it.
+#define BLE_REQUEST_FAST_INTERVAL  0
+
 // CLI "slot 8" == protocol slot index 7. This rig writes to CLI slot 8.
 #define CU_SLOT_CLI           8
 #define CU_SLOT_PROTO         (CU_SLOT_CLI - 1)   // -> 7, value sent on the wire

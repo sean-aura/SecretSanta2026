@@ -45,6 +45,9 @@ public:
   // Read the HF and LF tag-type integers the firmware reports for one slot.
   bool readSlotTagTypes(uint8_t slotProto, uint16_t& hfType, uint16_t& lfType);
 
+  // DEBUG: read the active slot's EM410x ID back out, to prove the load landed.
+  void debugReadbackEM410X();
+
 private:
   // Core transport. Sends a command (20-byte chunked) and waits for the reply
   // frame to that command. Returns true if a well-formed reply arrived; fills
@@ -57,9 +60,9 @@ private:
   // slot prep / mode / handshake where we want to know it landed.
   bool sendAndLog(uint16_t cmd, const uint8_t* data, uint16_t len);
 
-  // Fire-and-forget write for the hot per-ID path: no blocking reply wait, so
-  // the loop cadence is set by dwell + the BLE connection interval, not by a
-  // per-command round-trip. Still one ID per dwell — this only removes latency.
+  // Fire-and-forget write (no reply wait). NOT used for per-ID loads: on this CU
+  // the per-ID set must be confirmed (sendAndLog) or writes get dropped and the
+  // slot never updates. Kept for reference/experiments only.
   bool sendFast(uint16_t cmd, const uint8_t* data, uint16_t len);
 
   bool setId_EM410X(uint32_t id);

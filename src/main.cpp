@@ -97,7 +97,13 @@ static void enterRow(uint8_t idx, bool isAll, const char* note) {
   setLed(LED_SWITCH);
   if (isAll) screen("ALL", o.techLabel, o.fmtLabel);
   else       screen(o.techLabel, o.fmtLabel, note);
-  if (cu.isConnected()) { cu.prepareSlot(o); cu.setId(o, seqId); }
+  if (cu.isConnected()) {
+    cu.prepareSlot(o);
+    cu.setId(o, seqId);
+#if DEBUG
+    if (o.enc == ENC_EM410X) cu.debugReadbackEM410X();   // confirm the ID loaded
+#endif
+  }
   Serial.printf("[ROW] %s / %s  range %lu..%lu\n",
                 o.techLabel, o.fmtLabel, (unsigned long)o.idStart, (unsigned long)o.idEnd);
   delay(200);
@@ -215,7 +221,11 @@ static bool buttonPressed() {
 // =============================================================================
 void setup() {
   Serial.begin(SERIAL_BAUD);
-  delay(200);
+  // Native-USB C3: wait briefly for the host to open the CDC port so the first
+  // lines aren't lost. Bounded so the rig still runs with no monitor attached.
+  for (uint32_t t = millis(); !Serial && millis() - t < 3000; ) delay(10);
+  delay(100);
+  Serial.println("\n[boot] rfid-test-rig starting");
   pinMode(PIN_BUTTON, INPUT_PULLUP);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);

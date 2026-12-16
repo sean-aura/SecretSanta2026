@@ -26,6 +26,7 @@ static const uint16_t CMD_GET_SLOT_INFO       = 1019;  // -> 8 x (hf[2]|lf[2])
 static const uint16_t CMD_GET_ENABLED_SLOTS   = 1023;  // -> 8 x (hf|lf)
 static const uint16_t CMD_HF14A_SET_ANTI_COLL = 4001;  // uidlen|uid|atqa[2]|sak|atslen|ats  (CONFIRM)
 static const uint16_t CMD_EM410X_SET_EMU_ID   = 5000;  // 5-byte id  (CONFIRMED)
+static const uint16_t CMD_EM410X_GET_EMU_ID   = 5001;  // -> 5-byte id (read-back)
 
 // HID Prox LF emulator-set command (CONFIRMED, firmware v2.3).
 static const uint16_t CMD_LF_HID_SET_EMU_ID   = 5002;  // DATA_CMD_HIDPROX_SET_EMU_ID
@@ -247,7 +248,10 @@ bool ChameleonUltra::connectNearest(uint32_t scanSeconds) {
 
   // Ask for a tight connection interval — the CU often defaults to a slow one,
   // which is the usual cause of multi-hundred-ms / multi-second transmits.
+  // Gated so it can be ruled out during bring-up (see config.h).
+#if BLE_REQUEST_FAST_INTERVAL
   s_client->updateConnParams(BLE_CONN_MIN_1250US, BLE_CONN_MAX_1250US, 0, 400);
+#endif
 
   uint8_t emu = 0x00;                               // ensure emulator mode
   sendAndLog(CMD_CHANGE_DEVICE_MODE, &emu, 1);
@@ -310,6 +314,18 @@ bool ChameleonUltra::readSlotTagTypes(uint8_t slotProto, uint16_t& hfType, uint1
   return true;
 }
 
+// DEBUG: read the active slot's EM410x ID back out, to confirm it actually
+// loaded (proves the write landed, independent of whether the reader reads it).
+void ChameleonUltra::debugReadbackEM410X() {
+  uint16_t status = 0xFFFF; uint8_t buf[16]; size_t n = 0;
+  if (sendCommand(CMD_EM410X_GET_EMU_ID, nullptr, 0, status, buf, sizeof(buf), n) && n >= 5) {
+    Serial.printf("[CU] slot readback EM410x = %02X%02X%02X%02X%02X (status 0x%04X)\n",
+                  buf[0], buf[1], buf[2], buf[3], buf[4], status);
+  } else {
+    Serial.printf("[CU] slot readback EM410x: no/short reply (status 0x%04X)\n", status);
+  }
+}
+
 void ChameleonUltra::dumpDiagnostics() {
   uint16_t status; uint8_t buf[40]; size_t n;
   Serial.println("---- CU diagnostics (read-only) ----");
@@ -370,7 +386,9 @@ bool ChameleonUltra::setId_EM410X(uint32_t id) {
   uint8_t d[5] = { 0x00,
                    (uint8_t)(id >> 24), (uint8_t)(id >> 16),
                    (uint8_t)(id >> 8),  (uint8_t)(id) };
-  return sendFast(CMD_EM410X_SET_EMU_ID, d, 5);
+  // Confirmed send: fire-and-forget (write-without-response) proved unreliable
+  // here — some loads were dropped and the slot never updated.
+  return sendAndLog(CMD_EM410X_SET_EMU_ID, d, 5);
 }
 
 // HID Prox: 13-byte payload — layout CONFIRMED from firmware hidprox.c:
@@ -390,7 +408,7 @@ bool ChameleonUltra::setId_HID(const CycleOption& opt, uint32_t cardNumber) {
     0x00,                                            // issue level
     0x00, 0x00                                       // OEM
   };
-  return sendFast(CMD_LF_HID_SET_EMU_ID, d, sizeof(d));
+  return sendAndLog(CMD_LF_HID_SET_EMU_ID, d, sizeof(d));
 }
 
 // MIFARE: set UID via anti-collision data — layout CONFIRMED from firmware:
@@ -405,5 +423,5 @@ bool ChameleonUltra::setId_Mifare(const CycleOption& opt, uint32_t uid) {
   d[n++] = (uint8_t)(opt.atqa >> 8); d[n++] = (uint8_t)(opt.atqa & 0xFF);
   d[n++] = opt.sak;
   d[n++] = 0x00;                                     // atslen = 0 (no ATS)
-  return sendFast(CMD_HF14A_SET_ANTI_COLL, d, n);
+  return sendAndLog(CMD_HF14A_SET_ANTI_COLL, d, n);
 }
